@@ -36,10 +36,24 @@ static OSStatus zxSecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) 
 	CFAbsoluteTime startedAt = CFAbsoluteTimeGetCurrent();
 	CFDictionaryRef sanitized = SPKSanitizedKeychainDictionary(query);
 	OSStatus status = origSecItemCopyMatching ? origSecItemCopyMatching(sanitized ?: query, result) : errSecUnimplemented;
-	if (sanitized) CFRelease(sanitized);
-	if (status != errSecSuccess && status != errSecItemNotFound) {
-		SPKSideloadLog(@"SecItemCopyMatching status=%d duration=%.2fms", (int)status, (CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0);
+	NSDictionary *q = (__bridge NSDictionary *)query;
+	id svc = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrService] : nil;
+	id acct = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrAccount] : nil;
+	id grp = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrAccessGroup] : nil;
+	if (status != errSecSuccess) {
+		NSString *svcStr = [svc isKindOfClass:[NSString class]] ? svc : @"";
+		NSString *acctStr = [acct isKindOfClass:[NSString class]] ? acct : @"";
+		if (status != errSecItemNotFound ||
+			[svcStr.lowercaseString containsString:@"auth"] ||
+			[acctStr.lowercaseString containsString:@"auth"] ||
+			[svcStr.lowercaseString containsString:@"session"] ||
+			[acctStr.lowercaseString containsString:@"session"] ||
+			[svcStr.lowercaseString containsString:@"burbn"] ||
+			[svcStr.lowercaseString containsString:@"insta"]) {
+			SPKSideloadLog(@"SecItemCopyMatching status=%d svc=%@ acct=%@ origGrp=%@ dur=%.2fms", (int)status, svc, acct, grp, (CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0);
+		}
 	}
+	if (sanitized) CFRelease(sanitized);
 	return status;
 }
 
@@ -60,10 +74,12 @@ static OSStatus zxSecItemDelete(CFDictionaryRef query) {
 	CFAbsoluteTime startedAt = CFAbsoluteTimeGetCurrent();
 	CFDictionaryRef sanitized = SPKSanitizedKeychainDictionary(query);
 	OSStatus status = origSecItemDelete ? origSecItemDelete(sanitized ?: query) : errSecUnimplemented;
+	NSDictionary *q = (__bridge NSDictionary *)query;
+	id svc = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrService] : nil;
+	id acct = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrAccount] : nil;
+	id grp = [q isKindOfClass:[NSDictionary class]] ? q[(__bridge NSString *)kSecAttrAccessGroup] : nil;
+	SPKSideloadLog(@"SecItemDelete status=%d svc=%@ acct=%@ origGrp=%@ dur=%.2fms", (int)status, svc, acct, grp, (CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0);
 	if (sanitized) CFRelease(sanitized);
-	if (status != errSecSuccess && status != errSecItemNotFound) {
-		SPKSideloadLog(@"SecItemDelete status=%d duration=%.2fms", (int)status, (CFAbsoluteTimeGetCurrent() - startedAt) * 1000.0);
-	}
 	return status;
 }
 

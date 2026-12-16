@@ -1,5 +1,6 @@
 #import "Header.h"
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import "fishhook.h"
 
 @interface NSUserDefaults (SPKSideloadFixPrivate)
@@ -227,6 +228,130 @@ BOOL isAppExtensionProcess(void) {
 		[[NSFileManager defaultManager] removeItemAtPath:backupPath error:nil];
 	}
 	return %orig(extras);
+}
+
+%end
+
+static id SPKGetAuthStoreIvar(id authService) {
+	if (!authService) return nil;
+	Ivar ivar = class_getInstanceVariable([authService class], "_authStore");
+	return ivar ? object_getIvar(authService, ivar) : nil;
+}
+
+static void SPKEnsureAuthStoreIvar(id authService) {
+	if (!authService) return;
+	Ivar ivar = class_getInstanceVariable([authService class], "_authStore");
+	if (!ivar) return;
+	if (!object_getIvar(authService, ivar)) {
+		object_setIvar(authService, ivar, [NSUserDefaults standardUserDefaults]);
+		SPKSideloadLog(@"IGAuthService injected standardUserDefaults into nil _authStore");
+	}
+}
+
+%hook IGAuthService
+
+- (id)initWithSessionData:(id)data {
+	NSUserDefaults *fallbackStore = [NSUserDefaults standardUserDefaults];
+	id effectiveData = data;
+	NSArray *incomingUsers = nil;
+	if (effectiveData && [effectiveData respondsToSelector:@selector(users)]) {
+		@try { incomingUsers = [effectiveData performSelector:@selector(users)]; } @catch (NSException *e) {}
+	}
+	if (!effectiveData || incomingUsers.count == 0) {
+		if ([fallbackStore respondsToSelector:@selector(readSessionDataForAppType:)]) {
+			id restored = [fallbackStore readSessionDataForAppType:0];
+			if (restored) {
+				NSArray *restoredUsers = nil;
+				if ([restored respondsToSelector:@selector(users)]) {
+					@try { restoredUsers = [restored performSelector:@selector(users)]; } @catch (NSException *e) {}
+				}
+				if (restoredUsers.count > 0) {
+					effectiveData = restored;
+					SPKSideloadLog(@"IGAuthService restored persisted IGSessionData (users=%lu) before init", (unsigned long)restoredUsers.count);
+				}
+			}
+		}
+	}
+
+	id res = %orig(effectiveData);
+	if (res) {
+		SPKEnsureAuthStoreIvar(res);
+		id authStore = SPKGetAuthStoreIvar(res);
+		NSArray *users = nil;
+		@try { users = [res performSelector:@selector(usersSortedByAccessTime)]; } @catch (NSException *e) {}
+		SPKSideloadLog(@"IGAuthService initWithSessionData:%@ authStore=%@ usersCount=%lu",
+			effectiveData ? NSStringFromClass([effectiveData class]) : @"nil",
+			authStore ? NSStringFromClass([authStore class]) : @"nil",
+			(unsigned long)users.count);
+	}
+	return res;
+}
+
+- (void)_archive {
+	SPKEnsureAuthStoreIvar((id)self);
+	NSArray *users = nil;
+	@try { users = [(id)self performSelector:@selector(usersSortedByAccessTime)]; } @catch (NSException *e) {}
+	SPKSideloadLog(@"IGAuthService _archive usersCount=%lu", (unsigned long)users.count);
+	%orig;
+}
+
+- (void)removeUser:(id)user {
+	SPKSideloadLog(@"IGAuthService removeUser:%@ stack=%@", user, [NSThread callStackSymbols]);
+	%orig(user);
+}
+
+- (void)reloadPersistedAutheticatedSessionsData {
+	SPKEnsureAuthStoreIvar((id)self);
+	%orig;
+	NSArray *users = nil;
+	@try { users = [(id)self performSelector:@selector(usersSortedByAccessTime)]; } @catch (NSException *e) {}
+	SPKSideloadLog(@"IGAuthService reloadPersistedAutheticatedSessionsData usersCount=%lu", (unsigned long)users.count);
+}
+
+%end
+
+%hook IGActiveUserSessions
+
+- (void)initiateUserSessionAtColdStart:(id)pk {
+	SPKSideloadLog(@"IGActiveUserSessions initiateUserSessionAtColdStart: pk=%@", pk);
+	%orig(pk);
+	id sess = nil;
+	@try { sess = [(id)self performSelector:@selector(presentedUserSession)]; } @catch (NSException *e) {}
+	SPKSideloadLog(@"IGActiveUserSessions after coldStart presentedUserSession=%@", sess ? @"NON-NIL" : @"NIL");
+}
+
+- (void)endPresentedUserSession {
+	SPKSideloadLog(@"IGActiveUserSessions endPresentedUserSession");
+	%orig;
+}
+
+- (void)terminatePresentedUserSession {
+	SPKSideloadLog(@"IGActiveUserSessions terminatePresentedUserSession");
+	%orig;
+}
+
+- (void)endAndTerminateUserSessionForUserPk:(id)pk {
+	SPKSideloadLog(@"IGActiveUserSessions endAndTerminateUserSessionForUserPk:%@", pk);
+	%orig(pk);
+}
+
+%end
+
+%hook IGAuthHeaderStore
+
+- (id)initWithKeyChainStore:(id)store storeName:(id)storeName keychainKey:(id)key scheduler:(id)sched {
+	id res = %orig(store, storeName, key, sched);
+	SPKSideloadLog(@"IGAuthHeaderStore init storeName=%@ keychainKey=%@ store=%@", storeName, key, store ? NSStringFromClass([store class]) : @"nil");
+	return res;
+}
+
+%end
+
+%hook IGUserSessionManager
+
+- (id)initWithDeviceSession:(id)dev initialUserPK:(id)pk authenticatorBuilder:(id)builder {
+	SPKSideloadLog(@"IGUserSessionManager init initialUserPK=%@", pk);
+	return %orig(dev, pk, builder);
 }
 
 %end

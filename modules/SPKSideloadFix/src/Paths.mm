@@ -25,7 +25,9 @@ BOOL createDirectoryIfNotExists(NSString *path) {
 
 NSURL *getAppGroupPathIfExists() {
 	static NSURL *cachedAppGroupPath = nil;
-	if (cachedAppGroupPath) return cachedAppGroupPath;
+	static BOOL hasChecked = NO;
+	if (hasChecked) return cachedAppGroupPath;
+	hasChecked = YES;
 
 	LSBundleProxy *bundleProxy = [objc_getClass("LSBundleProxy") bundleProxyForCurrentProcess];
 	if (!bundleProxy) {

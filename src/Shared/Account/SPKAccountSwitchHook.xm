@@ -880,12 +880,16 @@ static BOOL SPKIsSettingsOrAccountsViewController(UIViewController *vc) {
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    static CFAbsoluteTime s_launchTime = 0;
+    if (s_launchTime == 0) s_launchTime = CFAbsoluteTimeGetCurrent();
     NSString *clsName = NSStringFromClass([self class]);
     if ([clsName containsString:@"AYMH"] ||
         [clsName containsString:@"OneTap"] ||
         [clsName containsString:@"Login"] ||
-        [clsName containsString:@"AccountPicker"]) {
-        SPKLog(@"AccountLock", @"Login/Auth VC appeared: %@", clsName);
+        [clsName containsString:@"AccountPicker"] ||
+        ((CFAbsoluteTimeGetCurrent() - s_launchTime) < 15.0 &&
+         ![clsName hasPrefix:@"UI"] && ![clsName hasPrefix:@"_UI"])) {
+        SPKLog(@"AccountLock", @"VC appeared: %@", clsName);
     }
 }
 
