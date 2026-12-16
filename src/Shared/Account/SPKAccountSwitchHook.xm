@@ -108,6 +108,9 @@
 - (void)tappedSettings;
 @end
 
+@interface IGAccountOneTapLoginViewController : UIViewController
+@end
+
 // MARK: - Blocked Text Helpers
 
 static BOOL SPKIsBlockedAccountText(NSString *raw) {
@@ -875,6 +878,17 @@ static BOOL SPKIsSettingsOrAccountsViewController(UIViewController *vc) {
     %orig;
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    NSString *clsName = NSStringFromClass([self class]);
+    if ([clsName containsString:@"AYMH"] ||
+        [clsName containsString:@"OneTap"] ||
+        [clsName containsString:@"Login"] ||
+        [clsName containsString:@"AccountPicker"]) {
+        SPKLog(@"AccountLock", @"Login/Auth VC appeared: %@", clsName);
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     NSString *clsName = NSStringFromClass([self class]);
@@ -1225,15 +1239,20 @@ static void SPKTriggerSingleAYMHAutoLogin(UIViewController *vc) {
 
 %hook _TtC14CaaNativeLogin24SingleAYMHViewController
 
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    SPKTriggerSingleAYMHAutoLogin((UIViewController *)self);
-}
-
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        SPKTriggerSingleAYMHAutoLogin((UIViewController *)self);
+    __weak UIViewController *weakSelf = (UIViewController *)self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.view.window) {
+            SPKTriggerSingleAYMHAutoLogin(strongSelf);
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.view.window) {
+            SPKTriggerSingleAYMHAutoLogin(strongSelf);
+        }
     });
 }
 
@@ -1284,6 +1303,26 @@ static void SPKTriggerSingleAYMHAutoLogin(UIViewController *vc) {
 - (void)tappedSettings {
     SPKLog(@"AccountLock", @"Blocked MultiAYMHViewController tappedSettings");
     return;
+}
+
+%end
+
+%hook IGAccountOneTapLoginViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    __weak UIViewController *weakSelf = (UIViewController *)self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.view.window) {
+            SPKTriggerSingleAccountLogin(strongSelf);
+        }
+    });
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    SPKPurgeBlockedElementsInView(((UIViewController *)self).view);
 }
 
 %end
@@ -1368,14 +1407,16 @@ extern "C" void SPKInstallAccountSwitchHooksIfNeeded(void) {
         Class multiTapCls = SPKResolveIGClass(@"IGOneTapLoginUI.IGMultiTapLoginViewController", @"_TtC15IGOneTapLoginUI29IGMultiTapLoginViewController");
         Class singleAYMHCls = SPKResolveIGClass(@"CaaNativeLogin.SingleAYMHViewController", @"_TtC14CaaNativeLogin24SingleAYMHViewController");
         Class multiAYMHCls = SPKResolveIGClass(@"CaaNativeLogin.MultiAYMHViewController", @"_TtC14CaaNativeLogin23MultiAYMHViewController");
+        Class accountOneTapCls = SPKResolveIGClass(@"IGAccountOneTapLoginViewController", @"IGAccountOneTapLoginViewController");
 
-        if (singleOneTapCls || singleAccountViewCls || multiTapCls || singleAYMHCls || multiAYMHCls) {
+        if (singleOneTapCls || singleAccountViewCls || multiTapCls || singleAYMHCls || multiAYMHCls || accountOneTapCls) {
             %init(SPKOneTapAutoLoginHooks,
                   _TtC15IGOneTapLoginUI33IGSingleOneTapLoginViewController = singleOneTapCls,
                   _TtC15IGOneTapLoginUI30IGOneTapSingleAccountLoginView = singleAccountViewCls,
                   _TtC15IGOneTapLoginUI29IGMultiTapLoginViewController = multiTapCls,
                   _TtC14CaaNativeLogin24SingleAYMHViewController = singleAYMHCls,
-                  _TtC14CaaNativeLogin23MultiAYMHViewController = multiAYMHCls);
+                  _TtC14CaaNativeLogin23MultiAYMHViewController = multiAYMHCls,
+                  IGAccountOneTapLoginViewController = accountOneTapCls);
         }
 
         %init(SPKGeneralLockUIHooks);

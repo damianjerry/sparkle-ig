@@ -4,7 +4,22 @@
 
 @interface NSUserDefaults (SPKSideloadFixPrivate)
 - (instancetype)_initWithSuiteName:(NSString *)suiteName container:(NSURL *)container;
+- (BOOL)writeSessionData:(id)sessionData extras:(id)extras;
+- (id)readSessionDataForAppType:(NSInteger)appType;
+- (BOOL)clearSessionDataWithExtras:(id)extras;
 @end
+
+static NSString *SPKPersistedSessionDataFilePath(void) {
+	NSArray *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+	NSString *dirPath = [paths lastObject];
+	if (!dirPath) {
+		paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+		dirPath = [paths lastObject];
+	}
+	if (!dirPath) return nil;
+	createDirectoryIfNotExists(dirPath);
+	return [dirPath stringByAppendingPathComponent:@"spk_sessiondata.bin"];
+}
 
 static NSURL *redirectedAppGroupURL(NSString *groupIdentifier) {
 	if (!groupIdentifier || ![groupIdentifier isKindOfClass:[NSString class]]) return nil;
@@ -97,9 +112,24 @@ BOOL isAppExtensionProcess(void) {
 
 - (id)initWithSuiteName:(NSString *)suiteName {
 	if ([suiteName hasPrefix:@"group"]) {
-		if (NSURL *customContainerURL = redirectedAppGroupURL(suiteName)) {
-			SPKSideloadLog(@"Redirecting NSUserDefaults initWithSuiteName=%@ to container=%@", suiteName, customContainerURL.path);
-			return [self _initWithSuiteName:suiteName container:customContainerURL];
+		if (getAppGroupPathIfExists()) {
+			if (NSURL *customContainerURL = redirectedAppGroupURL(suiteName)) {
+				SPKSideloadLog(@"Redirecting NSUserDefaults initWithSuiteName=%@ to app group container=%@", suiteName, customContainerURL.path);
+				return [self _initWithSuiteName:suiteName container:customContainerURL];
+			}
+		} else {
+			static NSMutableSet<NSString *> *loggedSuites = nil;
+			static dispatch_once_t logOnce;
+			dispatch_once(&logOnce, ^{
+				loggedSuites = [NSMutableSet set];
+			});
+			@synchronized (loggedSuites) {
+				if (![loggedSuites containsObject:suiteName]) {
+					[loggedSuites addObject:suiteName];
+					SPKSideloadLog(@"Mapping group suite %@ to app persistent defaults (no app group entitlement)", suiteName);
+				}
+			}
+			return %orig(nil);
 		}
 	}
 	return %orig(suiteName);
@@ -107,7 +137,10 @@ BOOL isAppExtensionProcess(void) {
 
 - (id)_initWithSuiteName:(NSString *)suiteName container:(NSURL *)container {
 	if ([suiteName hasPrefix:@"group"]) {
-		if (!container || !getAppGroupPathIfExists()) {
+		if (!getAppGroupPathIfExists()) {
+			return %orig(nil, nil);
+		}
+		if (!container) {
 			if (NSURL *customContainerURL = redirectedAppGroupURL(suiteName)) {
 				SPKSideloadLog(@"Redirecting NSUserDefaults _initWithSuiteName=%@ to container=%@", suiteName, customContainerURL.path);
 				return %orig(suiteName, customContainerURL);
@@ -117,9 +150,91 @@ BOOL isAppExtensionProcess(void) {
 	return %orig(suiteName, container);
 }
 
+- (NSDictionary<NSString *, id> *)persistentDomainForName:(NSString *)domainName {
+	if ([domainName hasPrefix:@"group"] && !getAppGroupPathIfExists()) {
+		NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+		if (bundleId.length > 0) {
+			return %orig(bundleId);
+		}
+	}
+	return %orig(domainName);
+}
+
+- (void)setPersistentDomain:(NSDictionary<NSString *, id> *)domain forName:(NSString *)domainName {
+	if ([domainName hasPrefix:@"group"] && !getAppGroupPathIfExists()) {
+		NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+		if (bundleId.length > 0) {
+			NSDictionary *existing = [((NSUserDefaults *)self) persistentDomainForName:bundleId];
+			NSMutableDictionary *merged = existing ? [existing mutableCopy] : [NSMutableDictionary dictionary];
+			if (domain) {
+				[merged addEntriesFromDictionary:domain];
+			}
+			%orig([merged copy], bundleId);
+			return;
+		}
+	}
+	%orig(domain, domainName);
+}
+
+- (void)removePersistentDomainForName:(NSString *)domainName {
+	if ([domainName hasPrefix:@"group"] && !getAppGroupPathIfExists()) {
+		SPKSideloadLog(@"Blocked removePersistentDomainForName:%@ to protect app defaults", domainName);
+		return;
+	}
+	%orig(domainName);
+}
+
+- (BOOL)writeSessionData:(id)sessionData extras:(id)extras {
+	BOOL ok = %orig(sessionData, extras);
+	NSUserDefaults *ud = (NSUserDefaults *)self;
+	NSData *raw = [ud dataForKey:@"com.instagram.usersession.sessiondata"];
+	if (raw.length > 0) {
+		NSString *backupPath = SPKPersistedSessionDataFilePath();
+		if (backupPath) {
+			NSError *writeErr = nil;
+			BOOL wrote = [raw writeToFile:backupPath options:NSDataWritingAtomic error:&writeErr];
+			SPKSideloadLog(@"writeSessionData ok=%d rawBytes=%lu backupWrote=%d err=%@", ok, (unsigned long)raw.length, wrote, writeErr);
+		}
+	} else {
+		SPKSideloadLog(@"writeSessionData ok=%d rawBytes=0", ok);
+	}
+	[ud synchronize];
+	return ok;
+}
+
+- (id)readSessionDataForAppType:(NSInteger)appType {
+	NSUserDefaults *ud = (NSUserDefaults *)self;
+	if (appType == 0 && ![ud dataForKey:@"com.instagram.usersession.sessiondata"]) {
+		NSString *backupPath = SPKPersistedSessionDataFilePath();
+		if (backupPath) {
+			NSData *backupData = [NSData dataWithContentsOfFile:backupPath];
+			if (backupData.length > 0) {
+				[ud setObject:backupData forKey:@"com.instagram.usersession.sessiondata"];
+				[ud synchronize];
+				SPKSideloadLog(@"Restored com.instagram.usersession.sessiondata (%lu bytes) from %@", (unsigned long)backupData.length, backupPath);
+			}
+		}
+	}
+	id res = %orig(appType);
+	SPKSideloadLog(@"readSessionDataForAppType:%ld -> %@", (long)appType, res ? @"NON-NIL" : @"NIL");
+	return res;
+}
+
+- (BOOL)clearSessionDataWithExtras:(id)extras {
+	SPKSideloadLog(@"clearSessionDataWithExtras:%@ stack=%@", extras, [NSThread callStackSymbols]);
+	NSString *backupPath = SPKPersistedSessionDataFilePath();
+	if (backupPath) {
+		[[NSFileManager defaultManager] removeItemAtPath:backupPath error:nil];
+	}
+	return %orig(extras);
+}
+
 %end
 
 %ctor {
+	%init;
+	SPKSideloadLog(@"SideloadFix ctor: hooks initialized");
+
 	void *sym = dlsym(RTLD_DEFAULT, "IGAppGroupContainerURL");
 	if (sym) {
 		orig_IGAppGroupContainerURL = (NSURL *(*)(void))sym;
